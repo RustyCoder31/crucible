@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+# data cache & generated outputs (never commit large/derived data)
+data_cache/
+*.parquet
+reports/*.png
+reports/*.csv
+.env
+.DS_Store
