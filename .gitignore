@@ -15,3 +15,7 @@ reports/*.png
 reports/*.csv
 .env
 .DS_Store
+# generated test/coverage artifacts (derived; produced by pytest and CI)
+reports/coverage_html/
+reports/coverage.xml
+reports/junit.xml
