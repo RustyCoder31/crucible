@@ -1,9 +1,12 @@
 """Binance public klines fetcher and parser.
 
-Split into a pure parser (``parse_klines``) and a thin HTTP wrapper
-(``fetch_klines``). The parser holds all the logic and is tested without a
-network; the wrapper is tested against a fake session. No API key is needed for
-public market data.
+Defaults to USDT-M perpetual futures (fapi) — the venue we trade, because the
+pairs strategy needs shorting and execution research wants perps. Spot is
+available via ``market="spot"``. The kline schema is identical across both, so
+``parse_klines`` is shared. No API key is needed for public market data.
+
+Split into a pure parser (``parse_klines``, tested without a network) and a thin
+HTTP wrapper (``fetch_klines``, tested against a fake session).
 """
 
 from __future__ import annotations
@@ -13,10 +16,13 @@ from typing import Any
 import pandas as pd
 import requests
 
-BASE_URL = "https://api.binance.com"
-KLINES_PATH = "/api/v3/klines"
+# market -> (base_url, klines_path). Kline array format is identical across both.
+_ENDPOINTS = {
+    "spot": ("https://api.binance.com", "/api/v3/klines"),
+    "futures": ("https://fapi.binance.com", "/fapi/v1/klines"),  # USDT-M perpetuals
+}
+DEFAULT_MARKET = "futures"
 
-# The 12 fields Binance returns per kline, in order.
 _RAW_COLUMNS = [
     "open_time",
     "open",
@@ -69,13 +75,19 @@ def fetch_klines(
     limit: int = 1000,
     session: Any = None,
     timeout: float = 10.0,
+    market: str = DEFAULT_MARKET,
 ) -> pd.DataFrame:
-    """Fetch klines from Binance and return a clean OHLCV DataFrame.
+    """Fetch klines from Binance (USDT-M futures by default) as a clean frame.
 
-    ``session`` is any object with a ``.get(url, params, timeout)`` method
-    (defaults to the ``requests`` module) so tests can inject a fake. Raises via
-    ``raise_for_status`` on HTTP errors — no silent failures.
+    ``market`` is "futures" or "spot". ``session`` is any object with a
+    ``.get(url, params, timeout)`` method (defaults to ``requests``), so tests can
+    inject a fake. Raises on HTTP errors via ``raise_for_status`` (no silent fail).
     """
+    try:
+        base_url, path = _ENDPOINTS[market]
+    except KeyError:
+        raise ValueError(f"unknown market {market!r}; choose from {sorted(_ENDPOINTS)}") from None
+
     client = session if session is not None else requests
     params: dict[str, Any] = {
         "symbol": symbol.upper(),
@@ -87,6 +99,6 @@ def fetch_klines(
     if end is not None:
         params["endTime"] = _to_epoch_ms(end)
 
-    resp = client.get(BASE_URL + KLINES_PATH, params=params, timeout=timeout)
+    resp = client.get(base_url + path, params=params, timeout=timeout)
     resp.raise_for_status()
     return parse_klines(resp.json())
