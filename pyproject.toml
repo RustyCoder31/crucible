@@ -9,9 +9,10 @@ description = "An honest, regime-conditional quant research & execution platform
 requires-python = ">=3.11"
 # Runtime deps are added PER PHASE (instructions.md §4), not all up front.
 dependencies = [
-  "pandas>=2.2",   # dataframes + tz-aware time-series index for the data layer (Phase 1)
-  "numpy>=2.0",    # numerical core (also pulled by pandas; pinned explicitly)
+  "pandas>=2.2",    # dataframes + tz-aware time-series index for the data layer (Phase 1)
+  "numpy>=2.0",     # numerical core (also pulled by pandas; pinned explicitly)
   "requests>=2.31", # HTTP client for the Binance klines fetcher (Phase 1, step 2)
+  "pyarrow>=15",    # parquet engine for the on-disk kline cache (Phase 1, step 3)
 ]
 
 [project.optional-dependencies]
