@@ -28,7 +28,9 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-q"
+# Every run emits: terminal summary, HTML coverage, XML coverage, and JUnit XML
+# (standard, self-updating "detailed test results" artifacts in reports/).
+addopts = "-q --cov=quant --cov-report=term-missing --cov-report=html:reports/coverage_html --cov-report=xml:reports/coverage.xml --junitxml=reports/junit.xml"
 
 [tool.ruff]
 line-length = 100
