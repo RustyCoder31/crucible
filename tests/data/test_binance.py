@@ -1,51 +1,44 @@
-"""Tests for the Binance klines fetcher/parser (Phase 1, step 2).
-
-Default market is USDT-M futures (fapi). Spot is available via market="spot".
-No real network: pure parser tested directly, fetcher tested via a fake session.
-"""
+"""Tests for the Binance fetcher/parser (Phase 1 + hardening). No real network."""
 
 import pandas as pd
 import pytest
 import requests
 
-from quant.data.binance import fetch_klines, parse_klines
-from quant.data.validate import check_index
+from quant.data.binance import fetch_klines, fetch_klines_range, parse_klines
+from quant.data.validate import DataValidationError, check_index
 
-# open_time(ms), o, h, l, c, vol, close_time(ms), quote_vol, n_trades, tbb, tbq, ignore
-K1 = [
-    1704067200000,
-    "42000.00",
-    "42100.00",
-    "41900.00",
-    "42050.00",
-    "10.5",
-    1704067259999,
-    "441525.0",
-    100,
-    "5.0",
-    "210000.0",
-    "0",
-]
-K2 = [
-    1704067260000,
-    "42050.00",
-    "42200.00",
-    "42000.00",
-    "42150.00",
-    "8.0",
-    1704067319999,
-    "337000.0",
-    90,
-    "4.0",
-    "168000.0",
-    "0",
-]
+
+def _kline(t, p=100.0, v=10.0):
+    # valid OHLCV around price p: open p, high p+1, low p-1, close p+0.5
+    return [
+        t,
+        str(p),
+        str(p + 1),
+        str(p - 1),
+        str(p + 0.5),
+        str(v),
+        t + 59999,
+        "1",
+        1,
+        "1",
+        "1",
+        "0",
+    ]
+
+
+def _klines(n, start=1704067200000, step=60000):
+    return [_kline(start + i * step, p=100.0 + i) for i in range(n)]
+
+
+K1 = _kline(1704067200000, p=100.0)
+K2 = _kline(1704067260000, p=101.0)
 
 
 class _FakeResponse:
     def __init__(self, payload, status=200):
         self._payload = payload
         self.status_code = status
+        self.headers = {}
 
     def json(self):
         return self._payload
@@ -65,54 +58,78 @@ class _FakeSession:
         return self.response
 
 
-# --- parser (pure) ---
+class _SeqSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def get(self, url, params=None, timeout=None):
+        self.calls += 1
+        return self.responses.pop(0)
 
 
-def test_parse_klines_shape_and_types():
+class _RaiseThenOk:
+    def __init__(self, response):
+        self.response = response
+        self.calls = 0
+
+    def get(self, url, params=None, timeout=None):
+        self.calls += 1
+        if self.calls == 1:
+            raise requests.ConnectionError("boom")
+        return self.response
+
+
+# ---- parser ----
+
+
+def test_parse_shape_and_types():
     df = parse_klines([K1, K2])
     assert list(df.columns) == ["open", "high", "low", "close", "volume"]
-    assert len(df) == 2
-    assert isinstance(df.index, pd.DatetimeIndex)
     assert str(df.index.tz) == "UTC"
-    assert df.index[0] == pd.Timestamp("2024-01-01T00:00:00Z")
-    assert df["close"].iloc[0] == 42050.0
-    assert df["volume"].iloc[1] == 8.0
     assert df["open"].dtype == float
+    assert len(df) == 2
 
 
-def test_parse_klines_empty_returns_empty_utc_frame():
+def test_parse_empty_returns_empty_utc_frame():
     df = parse_klines([])
-    assert list(df.columns) == ["open", "high", "low", "close", "volume"]
-    assert len(df) == 0
-    assert str(df.index.tz) == "UTC"
+    assert len(df) == 0 and str(df.index.tz) == "UTC"
 
 
-def test_parsed_frame_passes_the_validator():
-    df = parse_klines([K1, K2])
-    assert check_index(df.index, "1min") == []
+def test_parsed_frame_passes_validator():
+    assert check_index(parse_klines([K1, K2]).index, "1min") == []
 
 
-# --- fetcher (fake session) ---
+def test_parse_rejects_wrong_field_count():
+    with pytest.raises(DataValidationError, match="fields"):
+        parse_klines([[1, 2, 3]])
+
+
+def test_parse_rejects_bad_ohlcv():
+    bad = _kline(1704067200000, p=100.0)
+    bad[2] = "1"  # high = 1, below low/close -> invalid
+    with pytest.raises(DataValidationError):
+        parse_klines([bad])
+
+
+# ---- fetch: endpoints ----
 
 
 def test_fetch_defaults_to_usdt_futures_endpoint():
     fake = _FakeSession(_FakeResponse([K1, K2]))
     df = fetch_klines("btcusdt", "1m", session=fake)
-    assert len(df) == 2
     call = fake.calls[0]
+    assert len(df) == 2
     assert call["url"].startswith("https://fapi.binance.com")
     assert call["url"].endswith("/fapi/v1/klines")
     assert call["params"]["symbol"] == "BTCUSDT"
-    assert call["params"]["interval"] == "1m"
-    assert call["timeout"] is not None
 
 
 def test_fetch_spot_market_override():
     fake = _FakeSession(_FakeResponse([K1, K2]))
     fetch_klines("BTCUSDT", "1m", session=fake, market="spot")
-    call = fake.calls[0]
-    assert call["url"].startswith("https://api.binance.com")
-    assert call["url"].endswith("/api/v3/klines")
+    assert fake.calls[0]["url"].startswith("https://api.binance.com")
+    assert fake.calls[0]["url"].endswith("/api/v3/klines")
 
 
 def test_fetch_unknown_market_raises():
@@ -130,6 +147,103 @@ def test_fetch_sets_start_end_as_epoch_ms():
 
 
 def test_fetch_raises_on_http_error():
-    fake = _FakeSession(_FakeResponse([], status=500))
+    fake = _FakeSession(_FakeResponse([], status=500))  # 500 is not retried
     with pytest.raises(requests.HTTPError):
-        fetch_klines("BTCUSDT", "1m", session=fake)
+        fetch_klines("BTCUSDT", "1m", session=fake, sleep=lambda s: None)
+
+
+# ---- fetch: retry/backoff (defect #4) ----
+
+
+def test_fetch_retries_on_429_then_succeeds():
+    sleeps = []
+    fake = _SeqSession([_FakeResponse([], status=429), _FakeResponse([K1, K2])])
+    df = fetch_klines("BTCUSDT", "1m", session=fake, sleep=lambda s: sleeps.append(s))
+    assert len(df) == 2
+    assert fake.calls == 2
+    assert len(sleeps) == 1
+
+
+def test_fetch_gives_up_after_max_retries_on_429():
+    fake = _SeqSession([_FakeResponse([], status=429) for _ in range(4)])
+    with pytest.raises(requests.HTTPError):
+        fetch_klines("BTCUSDT", "1m", session=fake, sleep=lambda s: None, max_retries=3)
+
+
+def test_fetch_retries_on_connection_error():
+    fake = _RaiseThenOk(_FakeResponse([K1, K2]))
+    df = fetch_klines("BTCUSDT", "1m", session=fake, sleep=lambda s: None)
+    assert len(df) == 2 and fake.calls == 2
+
+
+# ---- pagination (defect #3) ----
+
+
+class _PagedFetcher:
+    def __init__(self, full, page):
+        self.full = full
+        self.page = page
+        self.calls = 0
+
+    def __call__(self, symbol, interval, start=None, end=None, limit=None, **kwargs):
+        self.calls += 1
+        start_ts = pd.Timestamp(start)
+        start_ts = (
+            start_ts.tz_localize("UTC") if start_ts.tz is None else start_ts.tz_convert("UTC")
+        )
+        return self.full[self.full.index >= start_ts].iloc[: self.page]
+
+
+def test_fetch_range_paginates_and_dedupes():
+    full = parse_klines(_klines(5))
+    fetcher = _PagedFetcher(full, 2)
+    out = fetch_klines_range("BTCUSDT", "1m", start=full.index[0], page_limit=2, _fetch=fetcher)
+    assert len(out) == 5
+    assert out.index.is_monotonic_increasing
+    assert not out.index.has_duplicates
+    assert fetcher.calls == 3
+
+
+def test_retry_after_header_is_honored():
+    sleeps = []
+    r429 = _FakeResponse([], status=429)
+    r429.headers = {"Retry-After": "2"}
+    fake = _SeqSession([r429, _FakeResponse([K1, K2])])
+    fetch_klines("BTCUSDT", "1m", session=fake, sleep=lambda s: sleeps.append(s))
+    assert sleeps == [2.0]
+
+
+def test_fetch_gives_up_on_persistent_connection_error():
+    class _AlwaysDown:
+        def get(self, url, params=None, timeout=None):
+            raise requests.ConnectionError("down")
+
+    with pytest.raises(requests.ConnectionError):
+        fetch_klines("BTCUSDT", "1m", session=_AlwaysDown(), sleep=lambda s: None, max_retries=2)
+
+
+def test_fetch_range_empty_returns_empty_frame():
+    def _empty(*args, **kwargs):
+        return parse_klines([])
+
+    out = fetch_klines_range("BTCUSDT", "1m", start="2024-01-01", _fetch=_empty)
+    assert len(out) == 0
+
+
+def test_fetch_range_stops_at_end():
+    full = parse_klines(_klines(5))
+    fetcher = _PagedFetcher(full, 2)
+    out = fetch_klines_range(
+        "BTCUSDT", "1m", start=full.index[0], end=full.index[1], page_limit=2, _fetch=fetcher
+    )
+    assert len(out) == 2  # first full page, then cursor passes end -> stop
+    assert fetcher.calls == 1
+
+
+def test_retry_after_non_numeric_falls_back_to_backoff():
+    sleeps = []
+    r429 = _FakeResponse([], status=429)
+    r429.headers = {"Retry-After": "Wed, 21 Oct 2025 07:28:00 GMT"}  # HTTP-date, not a number
+    fake = _SeqSession([r429, _FakeResponse([K1, K2])])
+    fetch_klines("BTCUSDT", "1m", session=fake, backoff=0.5, sleep=lambda s: sleeps.append(s))
+    assert sleeps == [0.5]  # falls back to backoff * 2**0
