@@ -1,8 +1,9 @@
 """On-disk parquet cache for klines.
 
-The first call for a given (symbol, interval, start, end, market) fetches from
-the network and writes a parquet file; later calls read from disk. ``market`` is
-part of the key so spot and futures data never collide silently.
+The first call for a given (symbol, interval, start, end, market, limit) fetches
+and writes parquet; later calls read from disk. All result-affecting params are
+in the key so different queries never collide. Writes are atomic (temp + rename)
+so a crash mid-write cannot leave a corrupt file that still looks valid.
 """
 
 from __future__ import annotations
@@ -28,9 +29,11 @@ def cache_path(
     start: Any,
     end: Any,
     market: str = DEFAULT_MARKET,
+    limit: int = 1000,
 ) -> Path:
     """Deterministic parquet path for a query. Same args -> same file."""
-    key = "_".join(_safe(p) for p in [symbol.upper(), interval, start, end, market])
+    parts = [symbol.upper(), interval, start, end, market, f"lim{limit}"]
+    key = "_".join(_safe(p) for p in parts)
     return Path(cache_dir) / f"{key}.parquet"
 
 
@@ -43,17 +46,20 @@ def get_klines(
     cache_dir: Any,
     fetcher: Any = fetch_klines,
     market: str = DEFAULT_MARKET,
+    limit: int = 1000,
     **kwargs: Any,
 ) -> pd.DataFrame:
-    """Return klines, reading from the parquet cache when present.
+    """Return klines from the parquet cache, fetching (once) on a miss.
 
-    On a miss, calls ``fetcher(symbol, interval, start=, end=, market=, **kwargs)``,
-    writes parquet, then reads it back so both paths return an identical frame.
+    On a miss: fetch, write atomically (temp file + rename), then read back so
+    both paths return an identical disk-round-tripped frame.
     """
-    path = cache_path(cache_dir, symbol, interval, start, end, market)
+    path = cache_path(cache_dir, symbol, interval, start, end, market, limit)
     if path.exists():
         return pd.read_parquet(path)
-    df = fetcher(symbol, interval, start=start, end=end, market=market, **kwargs)
+    df = fetcher(symbol, interval, start=start, end=end, market=market, limit=limit, **kwargs)
     path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(path)
+    tmp = path.with_name(path.name + ".tmp")
+    df.to_parquet(tmp)
+    tmp.replace(path)  # atomic on the same filesystem
     return pd.read_parquet(path)
