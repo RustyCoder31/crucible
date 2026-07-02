@@ -8,8 +8,10 @@ version = "0.1.0"
 description = "An honest, regime-conditional quant research & execution platform."
 requires-python = ">=3.11"
 # Runtime deps are added PER PHASE (instructions.md §4), not all up front.
-# Phase 1 (data layer) will add numpy/pandas/pyarrow/requests.
-dependencies = []
+dependencies = [
+  "pandas>=2.2",  # dataframes + tz-aware time-series index for the data layer (Phase 1)
+  "numpy>=2.0",   # numerical core (also pulled by pandas; pinned explicitly)
+]
 
 [project.optional-dependencies]
 dev = [
