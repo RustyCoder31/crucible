@@ -1,7 +1,7 @@
 """Tests for the Binance klines fetcher/parser (Phase 1, step 2).
 
-Written BEFORE the implementation. No real network: the pure parser is tested
-directly, and the fetcher is tested against a fake session.
+Default market is USDT-M futures (fapi). Spot is available via market="spot".
+No real network: pure parser tested directly, fetcher tested via a fake session.
 """
 
 import pandas as pd
@@ -11,7 +11,6 @@ import requests
 from quant.data.binance import fetch_klines, parse_klines
 from quant.data.validate import check_index
 
-# Two contiguous 1-minute klines in Binance's raw array format.
 # open_time(ms), o, h, l, c, vol, close_time(ms), quote_vol, n_trades, tbb, tbq, ignore
 K1 = [
     1704067200000,
@@ -57,8 +56,6 @@ class _FakeResponse:
 
 
 class _FakeSession:
-    """Records calls and returns a canned response — no network."""
-
     def __init__(self, response):
         self.response = response
         self.calls = []
@@ -98,18 +95,33 @@ def test_parsed_frame_passes_the_validator():
 # --- fetcher (fake session) ---
 
 
-def test_fetch_klines_hits_endpoint_and_parses():
+def test_fetch_defaults_to_usdt_futures_endpoint():
     fake = _FakeSession(_FakeResponse([K1, K2]))
     df = fetch_klines("btcusdt", "1m", session=fake)
     assert len(df) == 2
     call = fake.calls[0]
-    assert call["url"].endswith("/api/v3/klines")
-    assert call["params"]["symbol"] == "BTCUSDT"  # normalized upper
+    assert call["url"].startswith("https://fapi.binance.com")
+    assert call["url"].endswith("/fapi/v1/klines")
+    assert call["params"]["symbol"] == "BTCUSDT"
     assert call["params"]["interval"] == "1m"
     assert call["timeout"] is not None
 
 
-def test_fetch_klines_sets_start_end_as_epoch_ms():
+def test_fetch_spot_market_override():
+    fake = _FakeSession(_FakeResponse([K1, K2]))
+    fetch_klines("BTCUSDT", "1m", session=fake, market="spot")
+    call = fake.calls[0]
+    assert call["url"].startswith("https://api.binance.com")
+    assert call["url"].endswith("/api/v3/klines")
+
+
+def test_fetch_unknown_market_raises():
+    fake = _FakeSession(_FakeResponse([K1, K2]))
+    with pytest.raises(ValueError, match="market"):
+        fetch_klines("BTCUSDT", "1m", session=fake, market="banana")
+
+
+def test_fetch_sets_start_end_as_epoch_ms():
     fake = _FakeSession(_FakeResponse([K1, K2]))
     fetch_klines("BTCUSDT", "1m", start="2024-01-01", end="2024-01-01T00:02:00", session=fake)
     params = fake.calls[0]["params"]
@@ -117,7 +129,7 @@ def test_fetch_klines_sets_start_end_as_epoch_ms():
     assert params["endTime"] == 1704067320000
 
 
-def test_fetch_klines_raises_on_http_error():
+def test_fetch_raises_on_http_error():
     fake = _FakeSession(_FakeResponse([], status=500))
     with pytest.raises(requests.HTTPError):
         fetch_klines("BTCUSDT", "1m", session=fake)

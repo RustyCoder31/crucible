@@ -91,3 +91,12 @@ def test_timestamp_params_make_a_valid_filename(tmp_path):
     fetcher = _CountingFetcher(_sample())
     get_klines("BTCUSDT", "1m", start="2024-01-01T00:00:00", cache_dir=tmp_path, fetcher=fetcher)
     assert cache_path(tmp_path, "BTCUSDT", "1m", "2024-01-01T00:00:00", None).exists()
+
+
+def test_spot_and_futures_cache_separately(tmp_path):
+    fetcher = _CountingFetcher(_sample())
+    get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher, market="futures")
+    get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher, market="spot")
+    assert fetcher.count == 2  # different market -> different cache file
+    assert cache_path(tmp_path, "BTCUSDT", "1m", None, None, "futures").exists()
+    assert cache_path(tmp_path, "BTCUSDT", "1m", None, None, "spot").exists()
