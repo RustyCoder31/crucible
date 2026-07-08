@@ -107,3 +107,58 @@ def test_no_tmp_file_left_after_write(tmp_path):
     fetcher = _CountingFetcher(_sample())
     get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher)
     assert not any(p.name.endswith(".tmp") for p in tmp_path.iterdir())
+
+
+# ---- canonical cache key (2nd review, defect #2) ----
+
+
+def test_equivalent_start_inputs_hit_same_cache(tmp_path):
+    fetcher = _CountingFetcher(_sample())
+    get_klines("BTCUSDT", "1m", start="2024-01-01", cache_dir=tmp_path, fetcher=fetcher)
+    get_klines(
+        "BTCUSDT",
+        "1m",
+        start=pd.Timestamp("2024-01-01T00:00:00Z"),
+        cache_dir=tmp_path,
+        fetcher=fetcher,
+    )
+    get_klines("BTCUSDT", "1m", start=1704067200000, cache_dir=tmp_path, fetcher=fetcher)
+    assert fetcher.count == 1  # all three canonicalize to the same epoch-ms key
+
+
+# ---- cache read-validation ----
+
+
+def test_corrupt_cache_is_revalidated_and_refetched(tmp_path):
+    bad = _sample().copy()
+    bad.iloc[0, bad.columns.get_loc("high")] = -1.0  # invalid OHLCV on disk
+    p = cache_path(tmp_path, "BTCUSDT", "1m", None, None)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    bad.to_parquet(p)
+    fetcher = _CountingFetcher(_sample())
+    out = get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher)
+    assert fetcher.count == 1  # bad cache ignored -> refetched
+    assert (out["high"] > 0).all()
+
+
+# ---- TTL ----
+
+
+def test_ttl_fresh_uses_cache(tmp_path):
+    fetcher = _CountingFetcher(_sample())
+    get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher)
+    get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher, ttl=3600)
+    assert fetcher.count == 1
+
+
+def test_ttl_stale_refetches(tmp_path):
+    import os
+    import time
+
+    fetcher = _CountingFetcher(_sample())
+    get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher)
+    p = cache_path(tmp_path, "BTCUSDT", "1m", None, None)
+    old = time.time() - 7200
+    os.utime(p, (old, old))
+    get_klines("BTCUSDT", "1m", cache_dir=tmp_path, fetcher=fetcher, ttl=60)
+    assert fetcher.count == 2

@@ -147,7 +147,7 @@ def test_fetch_sets_start_end_as_epoch_ms():
 
 
 def test_fetch_raises_on_http_error():
-    fake = _FakeSession(_FakeResponse([], status=500))  # 500 is not retried
+    fake = _FakeSession(_FakeResponse([], status=400))  # client error, not retried
     with pytest.raises(requests.HTTPError):
         fetch_klines("BTCUSDT", "1m", session=fake, sleep=lambda s: None)
 
@@ -247,3 +247,102 @@ def test_retry_after_non_numeric_falls_back_to_backoff():
     fake = _SeqSession([r429, _FakeResponse([K1, K2])])
     fetch_klines("BTCUSDT", "1m", session=fake, backoff=0.5, sleep=lambda s: sleeps.append(s))
     assert sleeps == [0.5]  # falls back to backoff * 2**0
+
+
+# ---- int-epoch fix (2nd review, defect #1) ----
+
+
+def test_as_utc_int_is_milliseconds():
+    from quant.data.binance import _as_utc
+
+    assert _as_utc(1704067200000) == pd.Timestamp("2024-01-01T00:00:00Z")
+
+
+def test_fetch_accepts_int_epoch_ms_start():
+    fake = _FakeSession(_FakeResponse([K1, K2]))
+    fetch_klines("BTCUSDT", "1m", start=1704067200000, session=fake)
+    assert fake.calls[0]["params"]["startTime"] == 1704067200000
+
+
+# ---- 5xx retry ----
+
+
+def test_fetch_retries_on_503_then_succeeds():
+    sleeps = []
+    fake = _SeqSession([_FakeResponse([], status=503), _FakeResponse([K1, K2])])
+    df = fetch_klines("BTCUSDT", "1m", session=fake, sleep=lambda s: sleeps.append(s))
+    assert len(df) == 2 and fake.calls == 2 and len(sleeps) == 1
+
+
+# ---- proactive weight backoff ----
+
+
+def test_fetch_backs_off_when_used_weight_high():
+    sleeps = []
+    r = _FakeResponse([K1, K2])
+    r.headers = {"X-MBX-USED-WEIGHT-1M": "2300"}  # >= 0.9 * 2400
+    fetch_klines(
+        "BTCUSDT",
+        "1m",
+        session=_FakeSession(r),
+        sleep=lambda s: sleeps.append(s),
+        weight_cooldown=0.7,
+    )
+    assert sleeps == [0.7]
+
+
+def test_fetch_no_backoff_when_used_weight_low():
+    sleeps = []
+    r = _FakeResponse([K1, K2])
+    r.headers = {"X-MBX-USED-WEIGHT-1M": "10"}
+    fetch_klines("BTCUSDT", "1m", session=_FakeSession(r), sleep=lambda s: sleeps.append(s))
+    assert sleeps == []
+
+
+# ---- pagination guards ----
+
+
+def test_fetch_range_defaults_page_limit_by_market():
+    class _Rec:
+        def __init__(self):
+            self.limits = []
+
+        def __call__(self, symbol, interval, start=None, end=None, limit=None, **kwargs):
+            self.limits.append(limit)
+            return parse_klines([])  # empty -> stop after one call
+
+    rec_f = _Rec()
+    fetch_klines_range("BTCUSDT", "1m", start="2024-01-01", market="futures", _fetch=rec_f)
+    assert rec_f.limits[0] == 1500
+    rec_s = _Rec()
+    fetch_klines_range("BTCUSDT", "1m", start="2024-01-01", market="spot", _fetch=rec_s)
+    assert rec_s.limits[0] == 1000
+
+
+def test_fetch_range_max_pages_guard_raises():
+    from quant.data.binance import _as_utc
+
+    class _NeverShort:
+        def __call__(self, symbol, interval, start=None, end=None, limit=None, **kwargs):
+            base_ms = int(_as_utc(start).value // 1_000_000)
+            return parse_klines([_kline(base_ms + i * 60000, p=100.0 + i) for i in range(limit)])
+
+    with pytest.raises(RuntimeError, match="max_pages"):
+        fetch_klines_range(
+            "BTCUSDT", "1m", start="2024-01-01", page_limit=2, max_pages=3, _fetch=_NeverShort()
+        )
+
+
+def test_as_utc_rejects_bool():
+    from quant.data.binance import _as_utc
+
+    with pytest.raises(TypeError):
+        _as_utc(True)
+
+
+def test_used_weight_ignores_non_numeric_header():
+    sleeps = []
+    r = _FakeResponse([K1, K2])
+    r.headers = {"X-MBX-USED-WEIGHT-1M": "not-a-number"}
+    fetch_klines("BTCUSDT", "1m", session=_FakeSession(r), sleep=lambda s: sleeps.append(s))
+    assert sleeps == []
