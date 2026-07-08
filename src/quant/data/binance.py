@@ -2,12 +2,13 @@
 
 Defaults to USDT-M perpetual futures (fapi). Spot via ``market="spot"``. Split
 into a pure parser (``parse_klines``), a resilient single-page fetcher
-(``fetch_klines``, with retry/backoff on rate limits), and a paginated range
-fetcher (``fetch_klines_range``) for histories longer than one page.
+(``fetch_klines``, retry/backoff on rate limits + soft weight backoff), and a
+paginated range fetcher (``fetch_klines_range``).
 """
 
 from __future__ import annotations
 
+import numbers
 import time
 from typing import Any
 
@@ -22,7 +23,10 @@ _ENDPOINTS = {
     "futures": ("https://fapi.binance.com", "/fapi/v1/klines"),  # USDT-M perpetuals
 }
 DEFAULT_MARKET = "futures"
-_RETRY_STATUS = {418, 429}  # Binance: 429 rate-limited, 418 banned for ignoring 429
+# Retried with backoff: rate limits (429/418) and transient server errors (5xx).
+_RETRY_STATUS = {418, 429, 500, 502, 503, 504}
+# Max klines per request (IP-weight friendly): futures allows 1500, spot 1000.
+_PAGE_LIMIT = {"futures": 1500, "spot": 1000}
 
 _RAW_COLUMNS = [
     "open_time",
@@ -47,6 +51,15 @@ def _empty_frame() -> pd.DataFrame:
 
 
 def _as_utc(t: Any) -> pd.Timestamp:
+    """Coerce a timestamp-like value to a UTC Timestamp.
+
+    Integers/floats are treated as epoch MILLISECONDS (Binance's own unit) — NOT
+    nanoseconds, which is what ``pd.Timestamp(int)`` would wrongly assume.
+    """
+    if isinstance(t, bool):
+        raise TypeError("bool is not a valid timestamp")
+    if isinstance(t, numbers.Number):
+        return pd.Timestamp(int(t), unit="ms", tz="UTC")
     ts = pd.Timestamp(t)
     return ts.tz_localize("UTC") if ts.tz is None else ts.tz_convert("UTC")
 
@@ -64,6 +77,17 @@ def _retry_after(resp: Any) -> float | None:
         return float(val)
     except (TypeError, ValueError):
         return None
+
+
+def _used_weight(resp: Any) -> int | None:
+    headers = getattr(resp, "headers", None) or {}
+    for key in ("X-MBX-USED-WEIGHT-1M", "x-mbx-used-weight-1m"):
+        if key in headers:
+            try:
+                return int(headers[key])
+            except (TypeError, ValueError):
+                return None
+    return None
 
 
 def parse_klines(raw: list[list]) -> pd.DataFrame:
@@ -93,9 +117,13 @@ def fetch_klines(
     max_retries: int = 3,
     backoff: float = 0.5,
     sleep: Any = time.sleep,
+    weight_limit: int = 2400,
+    weight_threshold: float = 0.9,
+    weight_cooldown: float = 1.0,
 ) -> pd.DataFrame:
-    """Fetch one page of klines, retrying with backoff on 429/418 and transient
-    network errors. ``session`` is any object with ``.get(url, params, timeout)``.
+    """Fetch one page of klines. Retries 429/418/5xx and transient network errors
+    with backoff (honoring Retry-After), and softly backs off when the reported
+    used request-weight approaches the limit. ``session`` needs ``.get(url, params, timeout)``.
     """
     try:
         base_url, path = _ENDPOINTS[market]
@@ -123,6 +151,9 @@ def fetch_klines(
             sleep(wait if wait is not None else backoff * (2**attempt))
             continue
         resp.raise_for_status()
+        used = _used_weight(resp)
+        if used is not None and used >= weight_limit * weight_threshold:
+            sleep(weight_cooldown)  # proactive backoff before we get rate-limited
         return parse_klines(resp.json())
     raise RuntimeError("unreachable: retry loop exhausted")  # pragma: no cover
 
@@ -135,21 +166,23 @@ def fetch_klines_range(
     market: str = DEFAULT_MARKET,
     session: Any = None,
     timeout: float = 10.0,
-    page_limit: int = 1000,
+    page_limit: int | None = None,
+    max_pages: int = 10_000,
     _fetch: Any = None,
 ) -> pd.DataFrame:
-    """Fetch a full date range by paging (each request caps at ~1000-1500 bars).
-
-    Walks forward from ``start``: fetch a page, advance the cursor past the last
-    bar, repeat until a short page or past ``end``. De-duplicates and sorts.
-    ``_fetch`` is injectable for testing (defaults to ``fetch_klines``).
+    """Fetch a full date range by paging. ``page_limit`` defaults to the market
+    maximum (futures 1500, spot 1000). ``max_pages`` guards against an infinite
+    loop if the API ever fails to advance. De-duplicates and sorts.
     """
     fetch = _fetch if _fetch is not None else fetch_klines
+    if page_limit is None:
+        page_limit = _PAGE_LIMIT.get(market, 1000)
     step = interval_to_timedelta(interval)
     end_ts = _as_utc(end) if end is not None else None
     cursor: Any = _as_utc(start)
 
     frames: list[pd.DataFrame] = []
+    pages = 0
     while True:
         page = fetch(
             symbol,
@@ -164,8 +197,13 @@ def fetch_klines_range(
         if page.empty:
             break
         frames.append(page)
+        pages += 1
         if len(page) < page_limit:
             break
+        if pages >= max_pages:
+            raise RuntimeError(
+                f"fetch_klines_range exceeded max_pages={max_pages}; API not advancing?"
+            )
         cursor = page.index[-1] + step
         if end_ts is not None and cursor > end_ts:
             break
