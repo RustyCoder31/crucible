@@ -68,3 +68,61 @@ def test_summary_from_result():
     assert m.sharpe == pytest.approx(2**0.5)
     assert m.max_drawdown == pytest.approx(0.0)
     assert m.turnover == pytest.approx(100 / 100_000)
+
+
+def test_bars_per_year_crypto_minute():
+    from quant.backtest.metrics import bars_per_year
+
+    assert bars_per_year("1m") == pytest.approx(525_600)
+
+
+def test_bars_per_year_daily_crypto():
+    from quant.backtest.metrics import bars_per_year
+
+    assert bars_per_year("1d") == pytest.approx(365)
+
+
+def test_bars_per_year_equity_minute():
+    from quant.backtest.metrics import bars_per_year
+
+    assert bars_per_year("1m", hours_per_day=6.5, trading_days=252) == pytest.approx(98_280)
+
+
+def test_summary_derives_multiplier_from_interval():
+    eq = _series([100, 110, 110])
+    pf = Portfolio(100_000)
+    res = BacktestResult(equity=eq, trades=[Trade(eq.index[0], 100.0, 1.0, 0.04)], portfolio=pf)
+    m_interval = summary(res, interval="1m")  # crypto 1m -> 525_600
+    m_explicit = summary(res, periods_per_year=525_600)
+    assert m_interval.sharpe == pytest.approx(m_explicit.sharpe)
+
+
+def test_summary_requires_exactly_one_of_ppy_or_interval():
+    eq = _series([100, 110, 110])
+    res = BacktestResult(equity=eq, trades=[], portfolio=Portfolio(100_000))
+    with pytest.raises(ValueError):
+        summary(res)  # neither
+    with pytest.raises(ValueError):
+        summary(res, periods_per_year=4, interval="1m")  # both
+
+
+def test_sharpe_near_zero_variance_does_not_explode():
+    eq = _series([1_000_000.0, 1_000_000.0 + 1e-7, 1_000_000.0])  # returns below the noise floor
+    assert sharpe(eq, periods_per_year=525_600) == 0.0
+
+
+def test_sharpe_handles_non_finite_returns_from_blowup():
+    eq = _series([100, 50, 0, 25])  # 0 -> 25 produces an inf return
+    assert sharpe(eq, periods_per_year=252) == 0.0
+
+
+def test_sharpe_zero_when_multiplier_non_finite():
+    eq = _series([100, 110, 108, 112])
+    assert sharpe(eq, periods_per_year=float("inf")) == 0.0
+
+
+def test_bars_per_year_rejects_nonpositive_interval():
+    from quant.backtest.metrics import bars_per_year
+
+    with pytest.raises(ValueError):
+        bars_per_year(pd.Timedelta(0))

@@ -5,6 +5,7 @@ never on bar t itself (next-bar-open; the Phase-2 anti-lookahead guarantee).
 """
 
 import pandas as pd
+import pytest
 
 from quant.backtest.cost import CostModel
 from quant.backtest.engine import run_backtest
@@ -121,3 +122,30 @@ def test_equity_curve_matches_bar_count_and_index():
     res = run_backtest(h, Flat())
     assert len(res.equity) == 3
     assert str(res.equity.index.tz) == "UTC"
+
+
+def test_maker_fills_use_the_maker_fee():
+    h = _handler([100, 101], [100.5, 101.5])
+    cm = CostModel(taker_fee_bps=10.0, maker_fee_bps=2.0)
+    res = run_backtest(h, GoLongOnce(), cost_model=cm, maker=True)
+    assert len(res.trades) == 1
+    assert res.trades[0].cost == pytest.approx(101 * 2e-4)  # maker 2 bps, not taker 10
+
+
+class _TinyDrift:
+    def __init__(self):
+        self.calls = 0
+
+    def on_bar(self, event):
+        self.calls += 1
+        if self.calls == 1:
+            return 1.0
+        if self.calls == 2:
+            return 1.0 + 5e-10  # below the 1e-9 trade tolerance
+        return None
+
+
+def test_no_phantom_trade_below_delta_tolerance():
+    h = _handler([100, 101, 102], [100.5, 101.5, 102.5])
+    res = run_backtest(h, _TinyDrift())
+    assert len(res.trades) == 1  # the sub-tolerance re-target produced no phantom trade
