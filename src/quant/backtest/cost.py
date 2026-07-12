@@ -1,11 +1,15 @@
 """Transaction cost model for the backtest.
 
-Costs are expressed in basis points (bps) of traded notional, where
-1 bp = 0.01% = 1e-4. A backtest without costs is a lie (instructions §2.4), so
-every fill in the engine pays fee + slippage through this model.
+Costs are basis points (bps) of traded notional, where 1 bp = 0.01% = 1e-4. A
+backtest without costs is a lie, so every fill in the engine pays fee + slippage.
+
+Modelling assumption: slippage is LINEAR in notional (a flat bps), i.e. it assumes
+you fill at one price with no market impact regardless of size. Real slippage grows
+as an order eats the book; a size/impact-aware model arrives with the Phase 5
+execution engine. Until then, treat backtest costs for large orders as optimistic.
 
 Defaults approximate Binance USDT-M perpetual futures (taker 4 bps, maker 2 bps).
-Perpetual funding is a separate PnL term handled in the portfolio, not here.
+Perpetual funding is a separate PnL term (Phase 5), not modelled here.
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ class CostModel:
         return abs(notional) * bps * _BPS
 
     def slippage(self, notional: float) -> float:
-        """Modeled slippage cost on a trade of the given notional."""
+        """Modeled slippage cost on a trade of the given notional (linear/flat bps)."""
         return abs(notional) * self.slippage_bps * _BPS
 
     def trade_cost(self, notional: float, *, maker: bool = False) -> float:

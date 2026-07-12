@@ -1,17 +1,23 @@
 """Performance metrics for a backtest.
 
 Pure functions on an equity curve (a pandas Series marked at each bar close) plus
-a ``summary`` that rolls them up from a ``BacktestResult``. Sharpe uses sample
-std (ddof=1) and annualizes by sqrt(periods_per_year).
+``summary`` rolling them up. Sharpe uses sample std (ddof=1) and annualizes by
+sqrt(periods_per_year) — and the multiplier is DERIVED from the bar interval +
+venue calendar (via ``bars_per_year``) so it cannot be fat-fingered.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
+from ..data.intervals import interval_to_timedelta
 from .engine import BacktestResult, Trade
+
+# Variance floor: a std below this is float noise, not signal -> Sharpe = 0.0.
+_EPS = 1e-12
 
 
 def total_return(equity: pd.Series) -> float:
@@ -24,20 +30,31 @@ def bar_returns(equity: pd.Series) -> pd.Series:
     return equity.pct_change().dropna()
 
 
-def sharpe(equity: pd.Series, periods_per_year: float, risk_free: float = 0.0) -> float:
-    """Annualized Sharpe ratio. Returns 0.0 if variance or sample size is degenerate.
+def bars_per_year(interval, *, hours_per_day: float = 24.0, trading_days: float = 365.0) -> float:
+    """Annualization periods for a bar interval + venue calendar.
 
-    ``periods_per_year`` must match the bar frequency (e.g. 1-min bars ~ 525_600,
-    daily ~ 252). ``risk_free`` is an annual rate, converted to per-bar internally.
+    Defaults are crypto (24/7): 1m -> 525_600, 1d -> 365. For US equities pass
+    hours_per_day=6.5, trading_days=252 (1m -> 98_280). Deriving this from the
+    interval removes the classic Sharpe fat-finger.
     """
+    seconds = interval_to_timedelta(interval).total_seconds()
+    if seconds <= 0:
+        raise ValueError("interval must be positive")
+    return trading_days * hours_per_day * 3600.0 / seconds
+
+
+def sharpe(equity: pd.Series, periods_per_year: float, risk_free: float = 0.0) -> float:
+    """Annualized Sharpe. Returns 0.0 on degenerate input (too few points, a
+    non-finite return from an equity blowup, or std below the noise floor)."""
     r = bar_returns(equity)
-    if len(r) < 2:
+    if len(r) < 2 or not np.isfinite(r.to_numpy()).all():
         return 0.0
     excess = r - risk_free / periods_per_year
-    sd = excess.std(ddof=1)
-    if sd == 0:
+    sd = float(excess.std(ddof=1))
+    if not np.isfinite(sd) or sd < _EPS:
         return 0.0
-    return float(excess.mean() / sd * (periods_per_year**0.5))
+    val = float(excess.mean()) / sd * (periods_per_year**0.5)
+    return float(val) if np.isfinite(val) else 0.0
 
 
 def max_drawdown(equity: pd.Series) -> float:
@@ -60,11 +77,26 @@ class Metrics:
     turnover: float
 
 
-def summary(result: BacktestResult, periods_per_year: float) -> Metrics:
-    """Roll up all metrics from a backtest result."""
+def summary(
+    result: BacktestResult,
+    *,
+    periods_per_year: float | None = None,
+    interval=None,
+    hours_per_day: float = 24.0,
+    trading_days: float = 365.0,
+) -> Metrics:
+    """Roll up all metrics. Pass EITHER ``periods_per_year`` OR ``interval`` (from
+    which the multiplier is derived); passing both or neither is an error."""
+    if (periods_per_year is None) == (interval is None):
+        raise ValueError("provide exactly one of periods_per_year or interval")
+    ppy = (
+        periods_per_year
+        if periods_per_year is not None
+        else bars_per_year(interval, hours_per_day=hours_per_day, trading_days=trading_days)
+    )
     return Metrics(
         total_return=total_return(result.equity),
-        sharpe=sharpe(result.equity, periods_per_year),
+        sharpe=sharpe(result.equity, ppy),
         max_drawdown=max_drawdown(result.equity),
         turnover=turnover(result.trades, result.portfolio.initial_cash),
     )

@@ -1,10 +1,13 @@
 """Event-driven backtest engine.
 
-Consumes ``DataHandler.stream()`` bar by bar. A strategy decides a target
-position on bar t (seeing only history <= t); the engine executes the trade to
-reach that target at bar t+1's OPEN — the next-bar-open rule (Decisions-Log,
-2026-07-02) that makes the engine lookahead-safe. Fills pay costs via
-``CostModel`` and update the ``Portfolio``; equity is recorded at each bar close.
+Consumes ``DataHandler.stream()`` bar by bar. A strategy decides a target position
+on bar t (seeing only history <= t); the engine fills the delta to reach it at bar
+t+1's OPEN — the next-bar-open rule that makes the engine lookahead-safe.
+
+Fill assumption: a next-bar-open MARKET order, so fills are TAKER by default and
+assume the full delta executes at the open price (infinite liquidity / no market
+impact at that price). Set ``maker=True`` to price fills at the maker fee instead
+(resting-limit approximation); per-order maker/taker + impact are Phase 5.
 """
 
 from __future__ import annotations
@@ -17,6 +20,9 @@ import pandas as pd
 from ..data.handler import BarEvent, DataHandler
 from .cost import CostModel
 from .portfolio import Portfolio
+
+# Below this, a target-vs-position delta is float noise, not a real trade.
+_TRADE_EPS = 1e-9
 
 
 class Strategy(Protocol):
@@ -46,6 +52,7 @@ def run_backtest(
     *,
     initial_cash: float = 100_000.0,
     cost_model: CostModel | None = None,
+    maker: bool = False,
 ) -> BacktestResult:
     """Run ``strategy`` over ``handler`` and return the equity curve + trades."""
     cost_model = cost_model or CostModel()
@@ -61,8 +68,8 @@ def run_backtest(
         # Execute the target decided on the PREVIOUS bar at THIS bar's open.
         if pending_target is not None:
             delta = pending_target - portfolio.position
-            if delta != 0:
-                cost = cost_model.trade_cost(delta * open_price)
+            if abs(delta) > _TRADE_EPS:  # tolerance, not float == 0
+                cost = cost_model.trade_cost(delta * open_price, maker=maker)
                 portfolio.fill(open_price, delta, cost)
                 trades.append(Trade(event.timestamp, open_price, delta, cost))
             pending_target = None
