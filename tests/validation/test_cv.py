@@ -33,6 +33,23 @@ def test_purge_and_embargo_drop_leaking_train_indices():
     assert 0 in train  # far away and safe -> kept
 
 
+def test_purge_closes_exact_boundary_touches():
+    # embargo OFF, so this isolates the label-boundary operators. Per Lopez de Prado
+    # a train label ending exactly AT the test start (t1 == start), or a train obs
+    # starting exactly AT the test's last label-end (t0 == label_end), still touches
+    # the test window and must be purged. Only strictly-separated obs are safe.
+    idx = pd.date_range("2024-01-01", periods=10, freq="1min", tz="UTC")
+    X = pd.DataFrame({"f": range(10)}, index=idx)
+    t1 = pd.Series(list(idx[1:]) + [idx[-1]], index=idx)
+    t1.iloc[2] = idx[4]  # LEFT touch: obs #2's label ends exactly at test start idx[4]
+    t1.iloc[5] = idx[7]  # pushes the test block's label-end out to idx[7]
+    cv = PurgedKFold(n_splits=5, embargo_pct=0.0)
+    train, _ = next((tr, te) for tr, te in cv.split(X, t1) if list(te) == [4, 5])
+    assert 2 not in train  # left boundary touch (t1 == test start) purged
+    assert 7 not in train  # right boundary touch (t0 == label-end) purged
+    assert 8 in train  # strictly after the label-end -> safe, kept
+
+
 def test_train_and_test_are_always_disjoint():
     X, t1 = _fixtures()
     for train, test in PurgedKFold(n_splits=5, embargo_pct=0.1).split(X, t1):

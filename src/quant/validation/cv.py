@@ -45,8 +45,10 @@ def _purged_train_indices(t1: pd.Series, test_indices: np.ndarray, embargo: int)
     for start, end in _contiguous_blocks(np.sort(test_indices)):
         block_start_time = t1.index[start]
         block_label_end = t1.iloc[start : end + 1].max()
-        max_t1_idx = int(t1.index.searchsorted(block_label_end))
-        left_safe = (t1 <= block_start_time).to_numpy()  # label resolves before the block
+        # side="right": the first obs whose t0 is STRICTLY after the block's label-end
+        # (an obs starting exactly at label_end still touches the test window -> purge).
+        max_t1_idx = int(t1.index.searchsorted(block_label_end, side="right"))
+        left_safe = (t1 < block_start_time).to_numpy()  # label resolves strictly before block
         right_safe = positions >= (max_t1_idx + embargo)  # starts after the block + embargo
         keep &= left_safe | right_safe
     return np.where(keep)[0]
