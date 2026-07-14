@@ -20,10 +20,16 @@ That is the multiple-testing (data-mining) correction.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 
+import numpy as np
+from scipy.stats import kurtosis as _sp_kurtosis
 from scipy.stats import norm
+from scipy.stats import skew as _sp_skew
 
 _EULER_GAMMA = 0.5772156649015329
+# A std below this is float noise, not signal -> no meaningful Sharpe (matches metrics.py).
+_EPS = 1e-12
 
 
 def calculate_psr(
@@ -71,3 +77,35 @@ def calculate_dsr(
     """Deflated Sharpe probability: PSR against the expected-max-Sharpe benchmark."""
     benchmark = expected_max_sharpe(n_trials, trials_sharpe_variance)
     return calculate_psr(sharpe, n_obs, skew, kurtosis, benchmark=benchmark)
+
+
+def psr_from_returns(returns: Sequence[float] | np.ndarray, benchmark: float = 0.0) -> float:
+    """PSR straight from a per-period return series (the SAFE public entry point).
+
+    Derives the per-period Sharpe and the return distribution's skew + FULL
+    kurtosis (normal = 3) from the series itself, so an already-annualized Sharpe
+    (e.g. from ``metrics.sharpe``) can never be fed into the raw ``calculate_psr``
+    by mistake. ``benchmark`` is a per-period Sharpe hurdle.
+    """
+    r = np.asarray(returns, dtype=float)
+    if r.size < 2:
+        raise ValueError("need at least 2 returns")
+    sd = float(r.std(ddof=1))
+    if not np.isfinite(sd) or sd < _EPS:
+        raise ValueError("returns have degenerate (near-zero) variance")
+    sharpe = float(r.mean()) / sd
+    skew = float(_sp_skew(r, bias=True))
+    kurtosis = float(_sp_kurtosis(r, fisher=False, bias=True))
+    return calculate_psr(sharpe, r.size, skew, kurtosis, benchmark=benchmark)
+
+
+def dsr_from_returns(
+    returns: Sequence[float] | np.ndarray,
+    n_trials: int,
+    trials_sharpe_variance: float,
+) -> float:
+    """DSR straight from a per-period return series: the per-period Sharpe deflated
+    against the expected-max Sharpe over ``n_trials`` (same annualization-proofing
+    as ``psr_from_returns``; ``trials_sharpe_variance`` is in per-period units)."""
+    benchmark = expected_max_sharpe(n_trials, trials_sharpe_variance)
+    return psr_from_returns(returns, benchmark=benchmark)
