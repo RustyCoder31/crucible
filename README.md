@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/RustyCoder31/crucible/actions/workflows/ci.yml/badge.svg)](https://github.com/RustyCoder31/crucible/actions/workflows/ci.yml)
 [![python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
-[![coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)](#principles)
+[![coverage](https://img.shields.io/badge/coverage-100%25%20enforced-brightgreen)](https://github.com/RustyCoder31/crucible/actions/workflows/ci.yml)
 
 > **Strategies go in. Most do not come out.**
 > A validation-first quant research platform. The moat isn't the strategy — it's the
@@ -58,3 +58,6 @@ ruff check .
 
 Coverage is treated as a floor, not a goal: 100% line coverage proves a line *ran*, not that it's *right*.
 Several tests here exist specifically to catch bugs that full coverage did not.
+
+The floor is enforced rather than aspirational — `--cov-fail-under=100` means the build fails below it,
+so the badge above reports a gate the CI actually applies and not a number someone typed once.
