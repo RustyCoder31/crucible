@@ -1,7 +1,8 @@
-# quant-platform
+# crucible
 
-> An honest, regime-conditional quant research & execution platform.
-> The moat isn't the strategy — it's the **validation rigor** that proves a strategy isn't luck.
+> **Strategies go in. Most do not come out.**
+> A validation-first quant research platform. The moat isn't the strategy — it's the
+> **validation rigor** that proves a strategy isn't luck.
 
 **Status:** Phase 3 complete — the validation engine is in. 166 tests, 100% line coverage, CI green.
 **No edge has been demonstrated yet, and this README will say so until one is.** The tooling that would

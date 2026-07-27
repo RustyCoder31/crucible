@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "quant-platform"
+name = "crucible"
 version = "0.1.0"
-description = "An honest, regime-conditional quant research & execution platform."
+description = "A validation-first quant research platform: strategies go in, most do not come out."
 requires-python = ">=3.11"
 # Runtime deps are added PER PHASE (instructions.md §4), not all up front.
 dependencies = [
