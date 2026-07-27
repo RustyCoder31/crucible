@@ -1,5 +1,9 @@
 # crucible
 
+[![ci](https://github.com/RustyCoder31/crucible/actions/workflows/ci.yml/badge.svg)](https://github.com/RustyCoder31/crucible/actions/workflows/ci.yml)
+[![python](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
+[![coverage](https://img.shields.io/badge/coverage-100%25-brightgreen)](#principles)
+
 > **Strategies go in. Most do not come out.**
 > A validation-first quant research platform. The moat isn't the strategy — it's the
 > **validation rigor** that proves a strategy isn't luck.
